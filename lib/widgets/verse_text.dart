@@ -1,12 +1,16 @@
 import 'package:flutter/material.dart';
 import '../models/verse.dart';
+import '../theme/app_theme.dart';
 
-/// Renders a Bible verse with red-letter formatting for Christ's speech,
-/// gold verse numbers, and support for highlights and multi-selection.
+/// Renders a Bible verse with clean KJV red-letter formatting for Christ's speech,
+/// gold verse numbers, bookmark ribbon indicator, voice-reader active state,
+/// and support for 24-color highlights and multi-selection in Dark & Light themes.
 class VerseTextWidget extends StatelessWidget {
   final Verse verse;
   final bool showVerseNumber;
   final bool isSelected;
+  final bool isBookmarked;
+  final bool isSpeaking;
   final Color? highlightColor;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -17,200 +21,175 @@ class VerseTextWidget extends StatelessWidget {
     required this.verse,
     this.showVerseNumber = true,
     this.isSelected = false,
+    this.isBookmarked = false,
+    this.isSpeaking = false,
     this.highlightColor,
     this.onTap,
     this.onLongPress,
     this.fontSize = 16.5,
   });
 
-  // Palette constants
-  static const Color goldVerseColor = Color(0xFFFFC107);
-  static const Color redLetterColor = Color(0xFFFF5252);
-  static const Color standardTextColor = Color(0xFFE0E0E0);
-  static const Color italicBracketColor = Color(0xFFB0BEC5);
+  // Backwards-compatible palette constants
+  static const Color goldVerseColor = AppTheme.goldDark;
+  static const Color redLetterColor = AppTheme.redLetterDark;
+  static const Color standardTextColor = Color(0xFFE8EDF7);
+  static const Color italicBracketColor = Color(0xFFB6C2D9);
 
   @override
   Widget build(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final goldColor = AppTheme.goldFor(brightness);
+    final baseTextColor = isDark ? standardTextColor : AppTheme.lightInk;
+    final redColor = AppTheme.redLetterFor(
+      brightness,
+      isHighlighted: highlightColor != null || isSelected,
+    );
+
     final List<InlineSpan> spans = [];
 
-    // Optional gold verse marker
     if (showVerseNumber) {
       spans.add(
         TextSpan(
           text: '${verse.verse} ',
           style: TextStyle(
-            color: goldVerseColor,
+            color: goldColor,
             fontWeight: FontWeight.bold,
-            fontSize: fontSize * 0.9,
-            letterSpacing: 0.5,
+            fontSize: fontSize * 0.88,
+            letterSpacing: 0.4,
           ),
         ),
       );
     }
 
-    // Tokenize verse text for red-letter speech and italics
-    spans.addAll(_tokenizeVerseText(verse.text, fontSize));
+    spans.addAll(
+      tokenizeVerseText(
+        verse.text,
+        baseFontSize: fontSize,
+        standardColor: baseTextColor,
+        redColor: redColor,
+      ),
+    );
 
-    // Determine background highlight
     Color? backgroundColor;
-    if (isSelected) {
-      backgroundColor = goldVerseColor.withValues(alpha: 0.22);
+    if (isSpeaking) {
+      backgroundColor = goldColor.withValues(alpha: isDark ? 0.24 : 0.22);
+    } else if (isSelected) {
+      backgroundColor = goldColor.withValues(alpha: isDark ? 0.20 : 0.18);
     } else if (highlightColor != null) {
-      backgroundColor = highlightColor!.withValues(alpha: 0.25);
+      backgroundColor = highlightColor!.withValues(alpha: isDark ? 0.28 : 0.34);
+    }
+
+    Border? border;
+    if (isSpeaking) {
+      border = Border.all(color: goldColor, width: 1.6);
+    } else if (isSelected) {
+      border = Border.all(color: goldColor.withValues(alpha: 0.7), width: 1.3);
+    } else if (highlightColor != null) {
+      border = Border(left: BorderSide(color: highlightColor!, width: 3.5));
     }
 
     return InkWell(
       onTap: onTap,
       onLongPress: onLongPress,
-      splashColor: goldVerseColor.withValues(alpha: 0.15),
-      highlightColor: goldVerseColor.withValues(alpha: 0.08),
-      borderRadius: BorderRadius.circular(6),
+      splashColor: goldColor.withValues(alpha: 0.15),
+      highlightColor: goldColor.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(8),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
         decoration: BoxDecoration(
           color: backgroundColor,
-          borderRadius: BorderRadius.circular(6),
-          border: isSelected
-              ? Border.all(color: goldVerseColor.withValues(alpha: 0.6), width: 1.2)
-              : highlightColor != null
-                  ? Border(
-                      left: BorderSide(color: highlightColor!, width: 3.5),
-                    )
-                  : null,
+          borderRadius: BorderRadius.circular(8),
+          border: border,
         ),
-        child: RichText(
-          text: TextSpan(
-            children: spans,
-            style: TextStyle(
-              color: standardTextColor,
-              fontSize: fontSize,
-              height: 1.6,
-              fontFamily: 'Roboto',
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: RichText(
+                text: TextSpan(
+                  children: spans,
+                  style: TextStyle(
+                    color: baseTextColor,
+                    fontSize: fontSize,
+                    height: 1.62,
+                    fontFamily: 'Roboto',
+                  ),
+                ),
+              ),
             ),
-          ),
+            if (isSpeaking)
+              Padding(
+                padding: const EdgeInsets.only(left: 6, top: 3),
+                child: Icon(
+                  Icons.volume_up_rounded,
+                  size: 16,
+                  color: goldColor,
+                ),
+              ),
+            if (isBookmarked)
+              Padding(
+                padding: const EdgeInsets.only(left: 6, top: 3),
+                child: Tooltip(
+                  message: 'Bookmarked',
+                  child: Icon(
+                    Icons.bookmark_rounded,
+                    size: 16,
+                    color: goldColor,
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
   }
 
-  /// Parses text into TextSpan tree with red-letters, italics, and standard text.
-  /// Matches Christ's speech in \u2039...\u203a or ‹...›
-  static List<InlineSpan> _tokenizeVerseText(String text, double baseFontSize) {
-    final List<InlineSpan> spans = [];
-
-    // Regex to detect red letters: [‹\u2039](.*?)[›\u203a]
-    // Also captures paragraph marker ¶ or \u00b6
-    final redLetterRegex = RegExp(r'[‹\u2039](.*?)[›\u203a]');
-
-    int lastIndex = 0;
-    for (final match in redLetterRegex.allMatches(text)) {
-      // Preceding normal text before red-letter section
-      if (match.start > lastIndex) {
-        final segment = text.substring(lastIndex, match.start);
-        spans.addAll(_parseItalicsAndParagraphs(segment, baseFontSize, isRedLetter: false));
-      }
-
-      // Red-letter speech
-      final speechText = match.group(1) ?? '';
-      spans.addAll(_parseItalicsAndParagraphs(speechText, baseFontSize, isRedLetter: true));
-
-      lastIndex = match.end;
-    }
-
-    // Remaining normal text after last match
-    if (lastIndex < text.length) {
-      final remaining = text.substring(lastIndex);
-      spans.addAll(_parseItalicsAndParagraphs(remaining, baseFontSize, isRedLetter: false));
-    }
-
-    return spans;
-  }
-
-  /// Handles translator italics [...] and paragraph symbols within segments
-  static List<InlineSpan> _parseItalicsAndParagraphs(
-    String segment,
-    double baseFontSize, {
-    required bool isRedLetter,
+  /// Parses raw KJV verse text into clean TextSpans with red-letter runs for
+  /// Jesus' words (‹...› / ‹...›) and removes all formatting markers
+  /// (‹, ›, ¶, [, ]) so no raw markup is ever visible.
+  static List<InlineSpan> tokenizeVerseText(
+    String text, {
+    double baseFontSize = 16.5,
+    Color standardColor = standardTextColor,
+    Color redColor = redLetterColor,
   }) {
     final List<InlineSpan> spans = [];
-    final baseColor = isRedLetter ? redLetterColor : standardTextColor;
-    final italicColor = isRedLetter ? redLetterColor.withValues(alpha: 0.85) : italicBracketColor;
+    final buffer = StringBuffer();
+    bool inRed = false;
 
-    // Pattern to match bracketed translator words: \[([^\]]+)\]
-    final bracketRegex = RegExp(r'\[([^\]]+)\]');
-
-    int lastIdx = 0;
-    for (final bMatch in bracketRegex.allMatches(segment)) {
-      if (bMatch.start > lastIdx) {
-        final before = segment.substring(lastIdx, bMatch.start);
-        _addCleanedTextSpan(spans, before, baseColor, baseFontSize, isItalic: false);
-      }
-
-      final bracketedContent = bMatch.group(1) ?? '';
-      _addCleanedTextSpan(spans, bracketedContent, italicColor, baseFontSize, isItalic: true);
-
-      lastIdx = bMatch.end;
-    }
-
-    if (lastIdx < segment.length) {
-      final after = segment.substring(lastIdx);
-      _addCleanedTextSpan(spans, after, baseColor, baseFontSize, isItalic: false);
-    }
-
-    return spans;
-  }
-
-  /// Adds text span while handling paragraph marker ¶ or \u00b6
-  static void _addCleanedTextSpan(
-    List<InlineSpan> spans,
-    String text,
-    Color color,
-    double fontSize, {
-    required bool isItalic,
-  }) {
-    if (text.isEmpty) return;
-
-    // Replace paragraph mark with styled small pilcrow or space
-    if (text.contains('¶') || text.contains('\u00b6')) {
-      final parts = text.split(RegExp(r'[¶\u00b6]'));
-      for (int i = 0; i < parts.length; i++) {
-        if (i > 0) {
-          // Render subtle pilcrow
-          spans.add(
-            TextSpan(
-              text: '¶ ',
-              style: TextStyle(
-                color: goldVerseColor.withValues(alpha: 0.6),
-                fontSize: fontSize * 0.8,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          );
-        }
-        if (parts[i].isNotEmpty) {
-          spans.add(
-            TextSpan(
-              text: parts[i],
-              style: TextStyle(
-                color: color,
-                fontSize: fontSize,
-                fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
-              ),
-            ),
-          );
-        }
-      }
-    } else {
+    void flush() {
+      if (buffer.isEmpty) return;
+      final segment = buffer.toString();
+      buffer.clear();
       spans.add(
         TextSpan(
-          text: text,
+          text: segment,
           style: TextStyle(
-            color: color,
-            fontSize: fontSize,
-            fontStyle: isItalic ? FontStyle.italic : FontStyle.normal,
+            color: inRed ? redColor : standardColor,
+            fontSize: baseFontSize,
           ),
         ),
       );
     }
+
+    for (int i = 0; i < text.length; i++) {
+      final ch = text[i];
+      if (ch == '‹' || ch == '\u2039') {
+        flush();
+        inRed = true;
+      } else if (ch == '›' || ch == '\u203a') {
+        flush();
+        inRed = false;
+      } else if (ch == '¶' || ch == '\u00b6' || ch == '[' || ch == ']') {
+        // Strip pilcrows and supplied-word brackets cleanly for modern KJV display
+        continue;
+      } else {
+        buffer.write(ch);
+      }
+    }
+    flush();
+
+    return spans;
   }
 }

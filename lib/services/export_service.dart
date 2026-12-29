@@ -142,7 +142,7 @@ class ExportService {
                           style: pw.TextStyle(
                             fontSize: 10,
                             fontWeight: pw.FontWeight.bold,
-                            color: PdfColors.amber900,
+                            color: PdfColor.fromInt(0xFF8A6716),
                           ),
                         ),
                         pw.SizedBox(height: 4),
@@ -151,7 +151,7 @@ class ExportService {
                           style: pw.TextStyle(
                             fontSize: 20,
                             fontWeight: pw.FontWeight.bold,
-                            color: PdfColors.grey900,
+                            color: PdfColor.fromInt(0xFF091122),
                           ),
                         ),
                       ],
@@ -763,7 +763,7 @@ class ExportService {
   static void _addPdfItalicsAndStandard(List<pw.InlineSpan> spans, String text, {required bool isRed}) {
     if (text.isEmpty) return;
 
-    final baseColor = isRed ? PdfColors.red800 : PdfColors.grey900;
+    final baseColor = isRed ? PdfColor.fromInt(0xFF9E1B1B) : PdfColor.fromInt(0xFF182238);
     final bracketRegex = RegExp(r'\[([^\]]+)\]');
 
     int last = 0;
