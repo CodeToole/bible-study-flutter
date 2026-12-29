@@ -1,19 +1,24 @@
 import 'dart:convert';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/bookmark.dart';
 import '../models/study_note.dart';
 import '../models/teach_slide.dart';
 import '../theme/app_theme.dart';
+import 'bible_service.dart';
+import 'firebase_bridge.dart';
 
 /// Persistent local storage service for highlights, bookmarks, study notes,
 /// theme preferences, question answers, and Teach Mode slides.
-/// Works 100% offline in Guest Mode with zero sign-in required.
+/// Works 100% offline in Guest Mode, and syncs to Cloud Firestore when signed in.
 class StorageService {
   StorageService._();
   static final StorageService instance = StorageService._();
 
   SharedPreferences? _prefs;
+
+  /// Increments whenever cloud sync or backup restore updates stored data.
+  final ValueNotifier<int> dataVersion = ValueNotifier<int>(0);
 
   // Legacy highlight color constants kept for backwards compatibility
   static const Color colorGold = Color(0xFFFFC107);
@@ -45,12 +50,73 @@ class StorageService {
   ThemeMode _themeMode = ThemeMode.dark;
   bool _teachFullConsole = false;
 
+  // Cloud sync state (active only when signed in on a supported platform)
+  String? _cloudUid;
+  final Map<String, Set<String>> _cloudHighlightDocIds = {};
+
+  bool get isCloudMode => _cloudUid != null;
+
   /// Expanded 24-color highlight palette matching the React Bible Study App.
   static List<Color> get highlightPalette =>
       AppTheme.highlightSwatches.map((s) => s.color).toList(growable: false);
 
   static List<HighlightSwatch> get highlightSwatches =>
       AppTheme.highlightSwatches;
+
+  static String canonicalBookmarkId(
+    int bookNumber,
+    int chapter,
+    int startVerse,
+    int endVerse,
+  ) {
+    final s = startVerse <= endVerse ? startVerse : endVerse;
+    final e = startVerse <= endVerse ? endVerse : startVerse;
+    return '${bookNumber}_${chapter}_${s}_$e';
+  }
+
+  static String formatCloudReference(
+    String bookName,
+    int chapter,
+    int startVerse,
+    int endVerse,
+  ) {
+    final s = startVerse <= endVerse ? startVerse : endVerse;
+    final e = startVerse <= endVerse ? endVerse : startVerse;
+    return s == e ? '$bookName $chapter:$s' : '$bookName $chapter:$s–$e';
+  }
+
+  /// Map a Color to the nearest React HIGHLIGHT_COLORS swatch id.
+  static String colorToSwatchId(Color color) {
+    final target = color.toARGB32();
+    for (final s in AppTheme.highlightSwatches) {
+      if (s.color.toARGB32() == target) return s.id;
+    }
+    final r1 = (target >> 16) & 0xFF;
+    final g1 = (target >> 8) & 0xFF;
+    final b1 = target & 0xFF;
+    String bestId = 'yellow';
+    int bestDist = 1 << 30;
+    for (final s in AppTheme.highlightSwatches) {
+      final c = s.color.toARGB32();
+      final dr = r1 - ((c >> 16) & 0xFF);
+      final dg = g1 - ((c >> 8) & 0xFF);
+      final db = b1 - (c & 0xFF);
+      final dist = dr * dr + dg * dg + db * db;
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestId = s.id;
+      }
+    }
+    return bestId;
+  }
+
+  /// Map a React HIGHLIGHT_COLORS swatch id to its Flutter Color.
+  static Color swatchIdToColor(String id) {
+    for (final s in AppTheme.highlightSwatches) {
+      if (s.id == id) return s.color;
+    }
+    return AppTheme.highlightSwatches.first.color;
+  }
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
@@ -61,6 +127,10 @@ class StorageService {
     _loadThemeMode();
     _loadTeachSlides();
     _teachFullConsole = _prefs?.getBool(_teachFullConsoleKey) ?? false;
+  }
+
+  void _notifyChanged() {
+    dataVersion.value = dataVersion.value + 1;
   }
 
   void _loadHighlights() {
@@ -122,6 +192,191 @@ class StorageService {
     }
   }
 
+  // --- Cloud Sync Helpers ---
+
+  /// Build guest bookmarks, highlights, and study notes in React's Firestore schema.
+  Map<String, dynamic> buildGuestMergePayload() {
+    final bmList = _bookmarks
+        .map((b) => {
+              'bookNumber': b.book,
+              'bookName': b.bookName,
+              'chapter': b.chapter,
+              'startVerse': b.startVerse <= b.endVerse ? b.startVerse : b.endVerse,
+              'endVerse': b.startVerse <= b.endVerse ? b.endVerse : b.startVerse,
+              'reference': formatCloudReference(
+                b.bookName,
+                b.chapter,
+                b.startVerse,
+                b.endVerse,
+              ),
+            })
+        .toList();
+
+    final hlList = _groupHighlightsIntoCloudRanges(_highlights);
+
+    final cmList = _notes
+        .map((n) => {
+              'title': n.title,
+              'content': n.content,
+              'parsedReferences': n.parsedReferences,
+            })
+        .toList();
+
+    return {
+      'bookmarks': bmList,
+      'highlights': hlList,
+      'commentaries': cmList,
+    };
+  }
+
+  List<Map<String, dynamic>> _groupHighlightsIntoCloudRanges(
+    Map<String, int> map,
+  ) {
+    final parsed = <({int book, int chapter, int verse, String color})>[];
+    for (final entry in map.entries) {
+      final parts = entry.key.split(':');
+      if (parts.length != 3) continue;
+      final b = int.tryParse(parts[0]);
+      final c = int.tryParse(parts[1]);
+      final v = int.tryParse(parts[2]);
+      if (b == null || c == null || v == null) continue;
+      parsed.add((
+        book: b,
+        chapter: c,
+        verse: v,
+        color: colorToSwatchId(Color(entry.value)),
+      ));
+    }
+    parsed.sort((a, b) {
+      if (a.book != b.book) return a.book.compareTo(b.book);
+      if (a.chapter != b.chapter) return a.chapter.compareTo(b.chapter);
+      return a.verse.compareTo(b.verse);
+    });
+
+    final ranges = <Map<String, dynamic>>[];
+    int i = 0;
+    while (i < parsed.length) {
+      final first = parsed[i];
+      int endVerse = first.verse;
+      while (i + 1 < parsed.length &&
+          parsed[i + 1].book == first.book &&
+          parsed[i + 1].chapter == first.chapter &&
+          parsed[i + 1].color == first.color &&
+          parsed[i + 1].verse == endVerse + 1) {
+        i++;
+        endVerse = parsed[i].verse;
+      }
+      final bookName =
+          BibleService.instance.getBook(first.book)?.name ?? 'Book ${first.book}';
+      ranges.add({
+        'bookNumber': first.book,
+        'bookName': bookName,
+        'chapter': first.chapter,
+        'startVerse': first.verse,
+        'endVerse': endVerse,
+        'reference': formatCloudReference(
+          bookName,
+          first.chapter,
+          first.verse,
+          endVerse,
+        ),
+        'color': first.color,
+      });
+      i++;
+    }
+    return ranges;
+  }
+
+  /// Clear local guest copies ONLY after a successful merge into Firestore.
+  Future<void> clearGuestDataAfterCloudMerge() async {
+    await _prefs?.remove(_bookmarksKey);
+    await _prefs?.remove(_highlightsKey);
+    await _prefs?.remove(_notesKey);
+  }
+
+  /// Hydrate in-memory state from a Cloud Firestore snapshot.
+  void applyCloudSnapshot(String uid, Map<String, dynamic> snapshot) {
+    _cloudUid = uid;
+    _bookmarks.clear();
+    _highlights.clear();
+    _cloudHighlightDocIds.clear();
+    _notes.clear();
+
+    final rawBookmarks = snapshot['bookmarks'] as List<dynamic>? ?? const [];
+    for (final item in rawBookmarks.whereType<Map<String, dynamic>>()) {
+      final bookNum = (item['bookNumber'] as num?)?.toInt() ?? 1;
+      final ch = (item['chapter'] as num?)?.toInt() ?? 1;
+      final s = (item['startVerse'] as num?)?.toInt() ?? 1;
+      final e = (item['endVerse'] as num?)?.toInt() ?? s;
+      _bookmarks.add(Bookmark(
+        id: (item['id'] ?? canonicalBookmarkId(bookNum, ch, s, e)).toString(),
+        book: bookNum,
+        bookName: (item['bookName'] ?? '').toString(),
+        chapter: ch,
+        startVerse: s,
+        endVerse: e,
+        createdAt: DateTime.tryParse((item['createdAt'] ?? '').toString()) ??
+            DateTime.now(),
+      ));
+    }
+    _bookmarks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final rawHighlights = snapshot['highlights'] as List<dynamic>? ?? const [];
+    for (final item in rawHighlights.whereType<Map<String, dynamic>>()) {
+      final docId = (item['id'] ?? '').toString();
+      final bookNum = (item['bookNumber'] as num?)?.toInt() ?? 1;
+      final ch = (item['chapter'] as num?)?.toInt() ?? 1;
+      final s = (item['startVerse'] as num?)?.toInt() ?? 1;
+      final e = (item['endVerse'] as num?)?.toInt() ?? s;
+      final color = swatchIdToColor((item['color'] ?? 'yellow').toString());
+      final argb = color.toARGB32();
+      final lo = s <= e ? s : e;
+      final hi = s <= e ? e : s;
+      for (int v = lo; v <= hi; v++) {
+        final key = _verseKey(bookNum, ch, v);
+        _highlights[key] = argb;
+        if (docId.isNotEmpty) {
+          _cloudHighlightDocIds.putIfAbsent(key, () => <String>{}).add(docId);
+        }
+      }
+    }
+
+    final rawNotes = snapshot['commentaries'] as List<dynamic>? ?? const [];
+    for (final item in rawNotes.whereType<Map<String, dynamic>>()) {
+      final refs = (item['parsedReferences'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList();
+      _notes.add(StudyNote(
+        id: (item['id'] ?? '').toString(),
+        title: (item['title'] ?? 'Untitled Note').toString(),
+        content: (item['content'] ?? '').toString(),
+        parsedReferences: refs,
+        createdAt: DateTime.tryParse((item['createdAt'] ?? '').toString()) ??
+            DateTime.now(),
+        updatedAt: item['updatedAt'] != null
+            ? DateTime.tryParse(item['updatedAt'].toString())
+            : null,
+      ));
+    }
+    _notes.sort((a, b) {
+      final at = a.updatedAt ?? a.createdAt;
+      final bt = b.updatedAt ?? b.createdAt;
+      return bt.compareTo(at);
+    });
+
+    _notifyChanged();
+  }
+
+  /// Return to local guest storage when the user signs out.
+  void restoreGuestMode() {
+    _cloudUid = null;
+    _cloudHighlightDocIds.clear();
+    _loadHighlights();
+    _loadNotes();
+    _loadBookmarks();
+    _notifyChanged();
+  }
+
   // --- Theme Mode API ---
 
   ThemeMode get themeMode => _themeMode;
@@ -149,33 +404,69 @@ class StorageService {
     int verse,
     Color color,
   ) async {
-    _highlights[_verseKey(book, chapter, verse)] = color.toARGB32();
-    await _saveHighlights();
+    await setHighlightsBatch(
+      [(book: book, chapter: chapter, verse: verse)],
+      color,
+    );
   }
 
   Future<void> setHighlightsBatch(
     List<({int book, int chapter, int verse})> verses,
     Color color,
   ) async {
+    if (verses.isEmpty) return;
     final colorInt = color.toARGB32();
     for (final v in verses) {
       _highlights[_verseKey(v.book, v.chapter, v.verse)] = colorInt;
     }
-    await _saveHighlights();
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      final subset = <String, int>{};
+      for (final v in verses) {
+        subset[_verseKey(v.book, v.chapter, v.verse)] = colorInt;
+      }
+      final ranges = _groupHighlightsIntoCloudRanges(subset);
+      for (final r in ranges) {
+        final docId = await FirebaseBridge.saveHighlight(uid, r);
+        if (docId.isNotEmpty) {
+          final b = r['bookNumber'] as int;
+          final c = r['chapter'] as int;
+          final s = r['startVerse'] as int;
+          final e = r['endVerse'] as int;
+          for (int v = s; v <= e; v++) {
+            _cloudHighlightDocIds
+                .putIfAbsent(_verseKey(b, c, v), () => <String>{})
+                .add(docId);
+          }
+        }
+      }
+    } else {
+      await _saveHighlights();
+    }
   }
 
   Future<void> removeHighlight(int book, int chapter, int verse) async {
-    _highlights.remove(_verseKey(book, chapter, verse));
-    await _saveHighlights();
+    await removeHighlightsBatch([(book: book, chapter: chapter, verse: verse)]);
   }
 
   Future<void> removeHighlightsBatch(
     List<({int book, int chapter, int verse})> verses,
   ) async {
+    final docIdsToDelete = <String>{};
     for (final v in verses) {
-      _highlights.remove(_verseKey(v.book, v.chapter, v.verse));
+      final key = _verseKey(v.book, v.chapter, v.verse);
+      _highlights.remove(key);
+      final ids = _cloudHighlightDocIds.remove(key);
+      if (ids != null) docIdsToDelete.addAll(ids);
     }
-    await _saveHighlights();
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      for (final docId in docIdsToDelete) {
+        await FirebaseBridge.deleteHighlight(uid, docId);
+      }
+    } else {
+      await _saveHighlights();
+    }
   }
 
   Future<void> _saveHighlights() async {
@@ -209,7 +500,6 @@ class StorageService {
   }) async {
     final s = startVerse <= endVerse ? startVerse : endVerse;
     final e = startVerse <= endVerse ? endVerse : startVerse;
-    // Avoid exact duplicate bookmark
     final existingIdx = _bookmarks.indexWhere(
       (b) =>
           b.book == book &&
@@ -220,8 +510,9 @@ class StorageService {
     if (existingIdx != -1) {
       return _bookmarks[existingIdx];
     }
+    final docId = canonicalBookmarkId(book, chapter, s, e);
     final bm = Bookmark(
-      id: 'bm_${DateTime.now().microsecondsSinceEpoch}',
+      id: docId,
       book: book,
       bookName: bookName,
       chapter: chapter,
@@ -231,13 +522,30 @@ class StorageService {
       createdAt: DateTime.now(),
     );
     _bookmarks.insert(0, bm);
-    await _saveBookmarks();
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      await FirebaseBridge.saveBookmark(uid, {
+        'bookNumber': book,
+        'bookName': bookName,
+        'chapter': chapter,
+        'startVerse': s,
+        'endVerse': e,
+        'reference': formatCloudReference(bookName, chapter, s, e),
+      });
+    } else {
+      await _saveBookmarks();
+    }
     return bm;
   }
 
   Future<void> removeBookmark(String id) async {
     _bookmarks.removeWhere((b) => b.id == id);
-    await _saveBookmarks();
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      await FirebaseBridge.deleteBookmark(uid, id);
+    } else {
+      await _saveBookmarks();
+    }
   }
 
   /// Toggles bookmark for a verse range: removes if an overlapping/exact bookmark exists, otherwise adds.
@@ -259,8 +567,13 @@ class StorageService {
           b.endVerse == e,
     );
     if (existingIdx != -1) {
-      _bookmarks.removeAt(existingIdx);
-      await _saveBookmarks();
+      final removed = _bookmarks.removeAt(existingIdx);
+      final uid = _cloudUid;
+      if (uid != null && FirebaseBridge.isSupported) {
+        await FirebaseBridge.deleteBookmark(uid, removed.id);
+      } else {
+        await _saveBookmarks();
+      }
       return false;
     }
     await addBookmark(
@@ -282,13 +595,29 @@ class StorageService {
   List<StudyNote> get notes => List.unmodifiable(_notes);
 
   Future<void> saveNote(StudyNote note) async {
-    final idx = _notes.indexWhere((n) => n.id == note.id);
-    if (idx >= 0) {
-      _notes[idx] = note;
-    } else {
-      _notes.insert(0, note);
+    final uid = _cloudUid;
+    StudyNote savedNote = note;
+    if (uid != null && FirebaseBridge.isSupported) {
+      final isExisting = _notes.any((n) => n.id == note.id);
+      final cloudId = await FirebaseBridge.saveCommentary(uid, {
+        if (isExisting) 'cloudId': note.id,
+        'title': note.title,
+        'content': note.content,
+        'parsedReferences': note.parsedReferences,
+      });
+      if (cloudId.isNotEmpty && cloudId != note.id) {
+        savedNote = note.copyWith(id: cloudId);
+      }
     }
-    await _saveNotes();
+    final idx = _notes.indexWhere((n) => n.id == savedNote.id);
+    if (idx >= 0) {
+      _notes[idx] = savedNote;
+    } else {
+      _notes.insert(0, savedNote);
+    }
+    if (uid == null) {
+      await _saveNotes();
+    }
   }
 
   /// Updates an existing note in-place, preserving its identity and createdAt,
@@ -299,17 +628,33 @@ class StorageService {
       throw ArgumentError('Cannot update unknown StudyNote id: ${updated.id}');
     }
     final existing = _notes[idx];
-    _notes[idx] = updated.copyWith(
+    final next = updated.copyWith(
       id: existing.id,
       createdAt: existing.createdAt,
       updatedAt: DateTime.now(),
     );
-    await _saveNotes();
+    _notes[idx] = next;
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      await FirebaseBridge.saveCommentary(uid, {
+        'cloudId': next.id,
+        'title': next.title,
+        'content': next.content,
+        'parsedReferences': next.parsedReferences,
+      });
+    } else {
+      await _saveNotes();
+    }
   }
 
   Future<void> deleteStudyNote(String id) async {
     _notes.removeWhere((n) => n.id == id);
-    await _saveNotes();
+    final uid = _cloudUid;
+    if (uid != null && FirebaseBridge.isSupported) {
+      await FirebaseBridge.deleteCommentary(uid, id);
+    } else {
+      await _saveNotes();
+    }
   }
 
   Future<void> deleteNote(String id) => deleteStudyNote(id);
@@ -369,7 +714,7 @@ class StorageService {
           _highlights[entry.key] = (entry.value as num).toInt();
         }
       }
-      await _saveHighlights();
+      if (!isCloudMode) await _saveHighlights();
     }
     if (decoded['bookmarks'] is List) {
       final incoming = (decoded['bookmarks'] as List)
@@ -379,7 +724,7 @@ class StorageService {
         final exists = _bookmarks.any((b) => b.id == bm.id);
         if (!exists) _bookmarks.add(bm);
       }
-      await _saveBookmarks();
+      if (!isCloudMode) await _saveBookmarks();
     }
     if (decoded['notes'] is List) {
       final incoming = (decoded['notes'] as List)
@@ -389,7 +734,7 @@ class StorageService {
         final exists = _notes.any((n) => n.id == note.id);
         if (!exists) _notes.add(note);
       }
-      await _saveNotes();
+      if (!isCloudMode) await _saveNotes();
     }
     if (decoded['teachSlides'] is List) {
       final incoming = (decoded['teachSlides'] as List)
@@ -400,5 +745,6 @@ class StorageService {
         await saveTeachSlides(incoming);
       }
     }
+    _notifyChanged();
   }
 }

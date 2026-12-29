@@ -1,10 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import '../models/bookmark.dart';
 import '../models/book.dart';
 import '../models/verse.dart';
 import '../services/bible_service.dart';
 import '../services/share_link_service.dart';
+import '../services/auth_sync_service.dart';
+import '../services/firebase_bridge.dart';
 import '../services/storage_service.dart';
 import '../services/voice_reader_service.dart';
 import '../theme/app_theme.dart';
@@ -54,9 +56,14 @@ class ReaderScreenState extends State<ReaderScreen> {
   // Voice reader bar visibility
   bool _showVoiceBar = false;
 
+  void _onStorageDataChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    StorageService.instance.dataVersion.addListener(_onStorageDataChanged);
     _currentBookId = widget.initialBookId;
     _currentChapter = widget.initialChapter;
     VoiceReaderService.instance.activeVerse.addListener(_onSpeakingVerseChanged);
@@ -65,6 +72,7 @@ class ReaderScreenState extends State<ReaderScreen> {
 
   @override
   void dispose() {
+    StorageService.instance.dataVersion.removeListener(_onStorageDataChanged);
     VoiceReaderService.instance.activeVerse.removeListener(_onSpeakingVerseChanged);
     VoiceReaderService.instance.playbackState.removeListener(_onVoiceStateChanged);
     _scrollController.dispose();
@@ -521,10 +529,57 @@ class ReaderScreenState extends State<ReaderScreen> {
               tooltip: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode',
               onPressed: widget.onToggleTheme,
             ),
-          IconButton(
-            icon: Icon(Icons.person_outline_rounded, color: textColor.withValues(alpha: 0.8)),
-            tooltip: 'Guest Mode & Backup',
-            onPressed: _openGuestDialog,
+          ValueListenableBuilder<CloudUser?>(
+            valueListenable: AuthSyncService.instance.userNotifier,
+            builder: (context, user, _) {
+              if (user != null) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ActionChip(
+                    avatar: CircleAvatar(
+                      backgroundColor: gold.withValues(alpha: 0.25),
+                      child: Text(
+                        (user.displayName.isNotEmpty
+                                ? user.displayName[0]
+                                : user.email.isNotEmpty
+                                    ? user.email[0]
+                                    : 'G')
+                            .toUpperCase(),
+                        style: TextStyle(color: gold, fontSize: 11, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    label: Text(
+                      user.displayName.isNotEmpty ? user.displayName.split(' ').first : 'Synced',
+                      style: TextStyle(color: textColor, fontSize: 11.5),
+                    ),
+                    backgroundColor: container,
+                    side: BorderSide(color: gold.withValues(alpha: 0.35)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _openGuestDialog,
+                  ),
+                );
+              }
+              if (AuthSyncService.instance.isSupported) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: OutlinedButton.icon(
+                    onPressed: _openGuestDialog,
+                    icon: Icon(Icons.login_rounded, size: 15, color: gold),
+                    label: Text('Sign in', style: TextStyle(color: gold, fontSize: 12)),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: gold.withValues(alpha: 0.45)),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                );
+              }
+              return IconButton(
+                icon: Icon(Icons.person_outline_rounded, color: textColor.withValues(alpha: 0.8)),
+                tooltip: 'Guest Mode & Backup',
+                onPressed: _openGuestDialog,
+              );
+            },
           ),
         ],
       ),

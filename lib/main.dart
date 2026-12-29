@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'clarity_bootstrap.dart'
     if (dart.library.js_interop) 'clarity_bootstrap_web.dart';
 import 'models/verse.dart';
@@ -8,6 +8,7 @@ import 'screens/study_notes_screen.dart';
 import 'screens/teach_mode_screen.dart';
 import 'services/bible_service.dart';
 import 'services/share_link_service.dart';
+import 'services/auth_sync_service.dart';
 import 'services/storage_service.dart';
 import 'theme/app_theme.dart';
 
@@ -96,6 +97,7 @@ class _AppRootContainerState extends State<AppRootContainer> {
   Future<void> _initializeServices() async {
     try {
       await StorageService.instance.init();
+      await AuthSyncService.instance.init();
       widget.onThemeLoaded?.call(StorageService.instance.themeMode);
       setState(() => _loadingMessage = 'Decoding canonical scriptures...');
       await BibleService.instance.load();

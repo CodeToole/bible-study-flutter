@@ -2,7 +2,7 @@ import 'package:bible_study_app/models/study_note.dart';
 import 'package:bible_study_app/screens/study_notes_screen.dart';
 import 'package:bible_study_app/services/bible_service.dart';
 import 'package:bible_study_app/services/storage_service.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

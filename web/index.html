@@ -1,29 +1,16 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <!--
-    If you are serving your web app in a path other than the root, change the
-    href value below to reflect the base path you are serving from.
-
-    The path provided below has to start and end with a slash "/" in order for
-    it to work correctly.
-
-    For more details:
-    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
-
-    This is a placeholder for base href that will be replaced by the value of
-    the `--base-href` argument provided to `flutter build`.
-  -->
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="Universal Bible Study App with Red-Letter KJV text, Bookmarks, Highlights, Study Notes, Teach Mode, and optional Google Sync.">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="bible_study_app">
+  <meta name="apple-mobile-web-app-title" content="Bible Study App">
   <link rel="apple-touch-icon" href="icons/Icon-192.png">
 
   <!-- Favicon -->
@@ -41,34 +28,341 @@
     })(window, document, "clarity", "script", "ydutvrsp6f");
   </script>
 
-  <!-- Firebase App & Analytics SDK (Web) -->
+  <!-- Firebase App, Auth, Firestore & Analytics SDK (Web) -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js";
+    import {
+      getAuth,
+      GoogleAuthProvider,
+      onAuthStateChanged,
+      signInWithPopup,
+      signOut as fbSignOut,
+    } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js";
+    import {
+      getFirestore,
+      collection,
+      doc,
+      getDocs,
+      addDoc,
+      setDoc,
+      updateDoc,
+      deleteDoc,
+      writeBatch,
+      serverTimestamp,
+      Timestamp,
+    } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";
     import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-analytics.js";
 
     const firebaseConfig = {
-      apiKey: "AIzaSyBdkSdRxHq0WLhLXrwaEIQxlEhf-xZ38JE",
-      authDomain: "bible-study-app-2ceed.firebaseapp.com",
-      projectId: "bible-study-app-2ceed",
-      storageBucket: "bible-study-app-2ceed.firebasestorage.app",
-      messagingSenderId: "846957169521",
-      appId: "1:846957169521:web:14a33b59d446c8782784d0",
-      measurementId: "G-2VJ9REM0QD"
+      apiKey: "AIzaSyASoK8OoWNIojhs4MgTG765kN3agtYuC4U",
+      authDomain: "bible-study-app-74105.firebaseapp.com",
+      projectId: "bible-study-app-74105",
+      storageBucket: "bible-study-app-74105.firebasestorage.app",
+      messagingSenderId: "116201816768",
+      appId: "1:116201816768:web:2d6f4b1d00540203f7e325",
+      measurementId: "G-N6XQWH6LWF"
     };
 
     const app = initializeApp(firebaseConfig);
-    const analytics = getAnalytics(app);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+    const googleProvider = new GoogleAuthProvider();
+    try { getAnalytics(app); } catch (_) {}
+
+    function authErrorMessage(error) {
+      const code = error && error.code ? String(error.code) : "";
+      if (code === "auth/popup-closed-by-user") return "Sign-in was cancelled.";
+      if (code === "auth/popup-blocked") return "The sign-in popup was blocked. Allow popups for this site and try again.";
+      if (code === "auth/unauthorized-domain") {
+        return "This domain is not authorized for Google sign-in. Add it under Firebase Authentication -> Settings -> Authorized domains.";
+      }
+      if (code === "auth/operation-not-allowed") return "Google sign-in is not enabled for this Firebase project.";
+      return error && error.message ? String(error.message) : "Google sign-in failed.";
+    }
+
+    async function serializeUser(user) {
+      if (!user) return null;
+      let isTeacher = false;
+      try {
+        const token = await user.getIdTokenResult();
+        isTeacher = token && token.claims && token.claims.teacher === true;
+      } catch (_) {}
+      return {
+        uid: user.uid,
+        email: user.email || "",
+        displayName: user.displayName || "",
+        photoURL: user.photoURL || "",
+        isTeacher,
+      };
+    }
+
+    function toIso(val) {
+      if (val instanceof Timestamp) return val.toDate().toISOString();
+      if (typeof val === "number") return new Date(val).toISOString();
+      if (typeof val === "string") return val;
+      return new Date().toISOString();
+    }
+
+    function bookmarkDocData(bm) {
+      const start = Math.min(Number(bm.startVerse), Number(bm.endVerse));
+      const end = Math.max(Number(bm.startVerse), Number(bm.endVerse));
+      return {
+        bookNumber: Number(bm.bookNumber),
+        bookName: String(bm.bookName || ""),
+        chapter: Number(bm.chapter),
+        startVerse: start,
+        endVerse: end,
+        reference: String(bm.reference || ""),
+        createdAt: serverTimestamp(),
+      };
+    }
+
+    const listeners = new Set();
+    let latestUserJson = "";
+
+    onAuthStateChanged(auth, async (user) => {
+      const serialized = await serializeUser(user);
+      latestUserJson = serialized ? JSON.stringify(serialized) : "";
+      for (const cb of listeners) {
+        try { cb(latestUserJson); } catch (_) {}
+      }
+    });
+
+    async function commitOpsInBatches(ops) {
+      const chunkSize = 400;
+      for (let i = 0; i < ops.length; i += chunkSize) {
+        const batch = writeBatch(db);
+        const slice = ops.slice(i, i + chunkSize);
+        for (const op of slice) op(batch);
+        await batch.commit();
+      }
+    }
+
+    window.bibleFirebase = {
+      isReady: () => true,
+      getCurrentUserJson: () => latestUserJson,
+      subscribeAuth: (cb) => {
+        listeners.add(cb);
+        try { cb(latestUserJson); } catch (_) {}
+      },
+      signInWithGoogle: async () => {
+        try {
+          const result = await signInWithPopup(auth, googleProvider);
+          const serialized = await serializeUser(result.user);
+          return JSON.stringify({ ok: true, user: serialized });
+        } catch (err) {
+          return JSON.stringify({
+            ok: false,
+            code: err && err.code ? String(err.code) : "unknown",
+            message: authErrorMessage(err),
+          });
+        }
+      },
+      signOut: async () => {
+        await fbSignOut(auth);
+        return JSON.stringify({ ok: true });
+      },
+      fetchAllCloudData: async (uid) => {
+        const [bmSnap, hlSnap, cmSnap] = await Promise.all([
+          getDocs(collection(db, "users", uid, "bookmarks")),
+          getDocs(collection(db, "users", uid, "highlights")),
+          getDocs(collection(db, "users", uid, "commentaries")),
+        ]);
+        const bookmarks = bmSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            bookNumber: Number(data.bookNumber || 1),
+            bookName: String(data.bookName || ""),
+            chapter: Number(data.chapter || 1),
+            startVerse: Number(data.startVerse || 1),
+            endVerse: Number(data.endVerse || data.startVerse || 1),
+            reference: String(data.reference || ""),
+            createdAt: toIso(data.createdAt),
+          };
+        });
+        const highlights = hlSnap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            bookNumber: Number(data.bookNumber || 1),
+            bookName: String(data.bookName || data.book || ""),
+            chapter: Number(data.chapter || 1),
+            startVerse: Number(data.startVerse || 1),
+            endVerse: Number(data.endVerse || data.startVerse || 1),
+            reference: String(data.reference || ""),
+            color: String(data.color || "yellow"),
+          };
+        });
+        const commentaries = cmSnap.docs.map((d) => {
+          const data = d.data();
+          const refs = Array.isArray(data.parsedReferences)
+            ? data.parsedReferences.filter((x) => typeof x === "string")
+            : [];
+          return {
+            id: d.id,
+            title: String(data.title || "Untitled Note"),
+            content: String(data.content || ""),
+            parsedReferences: refs,
+            createdAt: toIso(data.createdAt),
+            updatedAt: data.updatedAt ? toIso(data.updatedAt) : null,
+          };
+        });
+        return JSON.stringify({ bookmarks, highlights, commentaries });
+      },
+      saveBookmark: async (uid, jsonStr) => {
+        const bm = JSON.parse(jsonStr);
+        const start = Math.min(Number(bm.startVerse), Number(bm.endVerse));
+        const end = Math.max(Number(bm.startVerse), Number(bm.endVerse));
+        const docId = `${bm.bookNumber}_${bm.chapter}_${start}_${end}`;
+        await setDoc(doc(db, "users", uid, "bookmarks", docId), bookmarkDocData(bm));
+        return docId;
+      },
+      deleteBookmark: async (uid, docId) => {
+        await deleteDoc(doc(db, "users", uid, "bookmarks", docId));
+        return "ok";
+      },
+      saveHighlight: async (uid, jsonStr) => {
+        const hl = JSON.parse(jsonStr);
+        const created = await addDoc(collection(db, "users", uid, "highlights"), {
+          book: String(hl.bookName || ""),
+          bookNumber: Number(hl.bookNumber),
+          bookName: String(hl.bookName || ""),
+          chapter: Number(hl.chapter),
+          startVerse: Number(hl.startVerse),
+          endVerse: Number(hl.endVerse),
+          reference: String(hl.reference || ""),
+          color: String(hl.color || "yellow"),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return created.id;
+      },
+      deleteHighlight: async (uid, docId) => {
+        await deleteDoc(doc(db, "users", uid, "highlights", docId));
+        return "ok";
+      },
+      saveCommentary: async (uid, jsonStr) => {
+        const note = JSON.parse(jsonStr);
+        const payload = {
+          title: String(note.title || "Untitled Note").trim() || "Untitled Note",
+          content: String(note.content || ""),
+          parsedReferences: Array.isArray(note.parsedReferences) ? note.parsedReferences : [],
+          updatedAt: serverTimestamp(),
+        };
+        if (note.cloudId) {
+          await setDoc(
+            doc(db, "users", uid, "commentaries", String(note.cloudId)),
+            { ...payload, createdAt: serverTimestamp() },
+            { merge: true }
+          );
+          return String(note.cloudId);
+        }
+        const created = await addDoc(collection(db, "users", uid, "commentaries"), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+        return created.id;
+      },
+      deleteCommentary: async (uid, docId) => {
+        await deleteDoc(doc(db, "users", uid, "commentaries", docId));
+        return "ok";
+      },
+      mergeGuestData: async (uid, jsonStr) => {
+        const guest = JSON.parse(jsonStr);
+        const guestBookmarks = Array.isArray(guest.bookmarks) ? guest.bookmarks : [];
+        const guestHighlights = Array.isArray(guest.highlights) ? guest.highlights : [];
+        const guestCommentaries = Array.isArray(guest.commentaries) ? guest.commentaries : [];
+
+        if (guestBookmarks.length === 0 && guestHighlights.length === 0 && guestCommentaries.length === 0) {
+          return JSON.stringify({ addedBookmarks: 0, addedHighlights: 0, addedCommentaries: 0 });
+        }
+
+        const [bmSnap, hlSnap, cmSnap] = await Promise.all([
+          getDocs(collection(db, "users", uid, "bookmarks")),
+          getDocs(collection(db, "users", uid, "highlights")),
+          getDocs(collection(db, "users", uid, "commentaries")),
+        ]);
+
+        const ops = [];
+        let addedBookmarks = 0;
+        let addedHighlights = 0;
+        let addedCommentaries = 0;
+
+        // 1. Bookmarks (skip existing by canonical id)
+        const existingBmIds = new Set(bmSnap.docs.map((d) => d.id));
+        for (const bm of guestBookmarks) {
+          const start = Math.min(Number(bm.startVerse), Number(bm.endVerse));
+          const end = Math.max(Number(bm.startVerse), Number(bm.endVerse));
+          const id = `${bm.bookNumber}_${bm.chapter}_${start}_${end}`;
+          if (existingBmIds.has(id)) continue;
+          existingBmIds.add(id);
+          addedBookmarks++;
+          ops.push((batch) => batch.set(doc(db, "users", uid, "bookmarks", id), bookmarkDocData(bm)));
+        }
+
+        // 2. Highlights (skip if exact range already exists)
+        const existingHlKeys = new Set(
+          hlSnap.docs.map((d) => {
+            const x = d.data();
+            return `${x.bookNumber}:${x.chapter}:${x.startVerse}-${x.endVerse}`;
+          })
+        );
+        for (const hl of guestHighlights) {
+          const key = `${hl.bookNumber}:${hl.chapter}:${hl.startVerse}-${hl.endVerse}`;
+          if (existingHlKeys.has(key)) continue;
+          existingHlKeys.add(key);
+          addedHighlights++;
+          const ref = doc(collection(db, "users", uid, "highlights"));
+          ops.push((batch) =>
+            batch.set(ref, {
+              book: String(hl.bookName || ""),
+              bookNumber: Number(hl.bookNumber),
+              bookName: String(hl.bookName || ""),
+              chapter: Number(hl.chapter),
+              startVerse: Number(hl.startVerse),
+              endVerse: Number(hl.endVerse),
+              reference: String(hl.reference || ""),
+              color: String(hl.color || "yellow"),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+
+        // 3. Commentaries / Study Notes (skip exact title+content duplicates)
+        const existingCmKeys = new Set(
+          cmSnap.docs.map((d) => {
+            const x = d.data();
+            return `${String(x.title || "").trim()}\n${String(x.content || "").trim()}`;
+          })
+        );
+        for (const note of guestCommentaries) {
+          const key = `${String(note.title || "").trim()}\n${String(note.content || "").trim()}`;
+          if (!key.trim() || existingCmKeys.has(key)) continue;
+          existingCmKeys.add(key);
+          addedCommentaries++;
+          const ref = doc(collection(db, "users", uid, "commentaries"));
+          ops.push((batch) =>
+            batch.set(ref, {
+              title: String(note.title || "Untitled Note").trim() || "Untitled Note",
+              content: String(note.content || ""),
+              parsedReferences: Array.isArray(note.parsedReferences) ? note.parsedReferences : [],
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+          );
+        }
+
+        if (ops.length > 0) {
+          await commitOpsInBatches(ops);
+        }
+        return JSON.stringify({ addedBookmarks, addedHighlights, addedCommentaries });
+      },
+    };
   </script>
 </head>
 <body>
-  <!--
-    You can customize the "flutter_bootstrap.js" script.
-    This is useful to provide a custom configuration to the Flutter loader
-    or to give the user feedback during the initialization process.
-
-    For more details:
-    * https://docs.flutter.dev/platform-integration/web/initialization
-  -->
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

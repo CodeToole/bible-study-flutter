@@ -4,7 +4,7 @@ import 'package:bible_study_app/services/share_link_service.dart';
 import 'package:bible_study_app/services/storage_service.dart';
 import 'package:bible_study_app/theme/app_theme.dart';
 import 'package:bible_study_app/widgets/verse_text.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

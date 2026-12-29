@@ -1,8 +1,11 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/services.dart';
 import '../models/teach_slide.dart';
 import '../services/scripture_parser.dart';
+import '../services/media_url_service.dart';
 import '../services/storage_service.dart';
+import '../widgets/media_embed_view.dart';
 import '../theme/app_theme.dart';
 
 enum PresentationTheme { navyGold, deepBlack, warmParchment }
@@ -28,6 +31,7 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
   final TextEditingController _scriptureRefController = TextEditingController();
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _bodyController = TextEditingController();
+  final TextEditingController _urlController = TextEditingController();
 
   @override
   void initState() {
@@ -61,6 +65,7 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
     _scriptureRefController.dispose();
     _titleController.dispose();
     _bodyController.dispose();
+    _urlController.dispose();
     super.dispose();
   }
 
@@ -68,12 +73,14 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
     if (_slides.isEmpty) {
       _titleController.clear();
       _bodyController.clear();
+      _urlController.clear();
       return;
     }
     _selectedIndex = _selectedIndex.clamp(0, _slides.length - 1);
     final slide = _slides[_selectedIndex];
     _titleController.text = slide.title;
     _bodyController.text = slide.body;
+    _urlController.text = slide.url;
   }
 
   Future<void> _persistSlides() async {
@@ -96,6 +103,13 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
           reference: 'John 3:16',
           body:
               'For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life.',
+        ),
+      TeachSlideKind.media => TeachSlide(
+          id: id,
+          kind: kind,
+          title: 'Video or website',
+          body: 'Paste a YouTube or website link to show on stage.',
+          url: MediaUrlService.placeholderUrl,
         ),
       TeachSlideKind.point => TeachSlide(
           id: id,
@@ -165,6 +179,7 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
       _slides[_selectedIndex] = _slides[_selectedIndex].copyWith(
         title: _titleController.text,
         body: _bodyController.text,
+        url: _urlController.text.trim(),
       );
     });
     _persistSlides();
@@ -413,6 +428,7 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
         _templateChip('Welcome', TeachSlideKind.welcome, container, gold, textColor),
         _templateChip('Point', TeachSlideKind.point, container, gold, textColor),
         _templateChip('Scripture', TeachSlideKind.scripture, container, gold, textColor),
+        _templateChip('Video / Link', TeachSlideKind.media, container, gold, textColor),
         if (_fullConsole) ...[
           _templateChip('Call to Action', TeachSlideKind.callToAction, container, gold, textColor),
           _templateChip('Blank', TeachSlideKind.blank, container, gold, textColor),
@@ -641,6 +657,56 @@ class _TeachModeScreenState extends State<TeachModeScreen> {
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
             ),
           ),
+          if (_slides.isNotEmpty && _slides[_selectedIndex].kind == TeachSlideKind.media) ...[
+            const SizedBox(height: 10),
+            TextField(
+              controller: _urlController,
+              onChanged: (_) => _updateCurrentSlide(),
+              style: TextStyle(color: textColor),
+              decoration: InputDecoration(
+                labelText: 'YouTube or Website URL',
+                hintText: 'https://www.youtube.com/watch?v=... or https://example.com',
+                prefixIcon: Icon(Icons.link_rounded, color: gold, size: 19),
+                filled: true,
+                fillColor: container,
+                isDense: true,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Builder(
+              builder: (_) {
+                final resolved = MediaUrlService.resolveMediaUrl(_urlController.text);
+                final label = resolved == null
+                    ? 'Enter a valid YouTube or https:// website link'
+                    : resolved.kind == MediaKind.youtube
+                        ? 'YouTube video ready (embeds on web, opens on desktop)'
+                        : 'Website link ready (embeds on web, opens on desktop)';
+                final icon = resolved == null
+                    ? Icons.error_outline_rounded
+                    : resolved.kind == MediaKind.youtube
+                        ? Icons.ondemand_video_rounded
+                        : Icons.public_rounded;
+                return Row(
+                  children: [
+                    Icon(icon, size: 15, color: resolved == null ? Colors.orangeAccent : gold),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: TextStyle(
+                          color: resolved == null
+                              ? Colors.orangeAccent
+                              : textColor.withValues(alpha: 0.72),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
           const SizedBox(height: 10),
           TextField(
             controller: _bodyController,
@@ -713,7 +779,9 @@ class _SlideCanvas extends StatelessWidget {
       ),
       child: clearText || slide == null
           ? const SizedBox.shrink()
-          : Center(
+          : slide!.kind == TeachSlideKind.media
+              ? _buildMediaStage(context, accent, bodyColor)
+              : Center(
               child: ConstrainedBox(
                 constraints: BoxConstraints(maxWidth: isFullscreen ? 1100 : 620),
                 child: Column(
@@ -746,6 +814,151 @@ class _SlideCanvas extends StatelessWidget {
                 ),
               ),
             ),
+    );
+  }
+  Widget _buildMediaStage(BuildContext context, Color accent, Color bodyColor) {
+    final resolved = MediaUrlService.resolveMediaUrl(slide!.url);
+    if (resolved == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.link_off_rounded, color: accent, size: isFullscreen ? 56 : 36),
+            const SizedBox(height: 10),
+            Text(
+              slide!.title.isNotEmpty ? slide!.title : 'Media Slide',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: accent,
+                fontSize: isFullscreen ? 28 : 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Paste a valid YouTube or https:// website link in the slide editor.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: bodyColor.withValues(alpha: 0.75),
+                fontSize: isFullscreen ? 16 : 12.5,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (isFullscreen) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1120, maxHeight: 680),
+          child: MediaEmbedView(
+            media: resolved,
+            title: slide!.title,
+            isLiveStage: true,
+          ),
+        ),
+      );
+    }
+
+    // Stage preview card (shows YouTube thumbnail or website badge without auto-playing audio)
+    final isYouTube = resolved.kind == MediaKind.youtube;
+    final thumbUrl = resolved.thumbnailUrl;
+    return Center(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (thumbUrl != null)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  height: 120,
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          thumbUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => Container(
+                            color: AppTheme.navyContainer,
+                            alignment: Alignment.center,
+                            child: Icon(Icons.ondemand_video_rounded, color: accent, size: 38),
+                          ),
+                        ),
+                        Container(
+                          color: Colors.black.withValues(alpha: 0.25),
+                          alignment: Alignment.center,
+                          child: Icon(Icons.play_circle_fill_rounded, color: accent, size: 40),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              )
+            else
+              Icon(
+                isYouTube ? Icons.ondemand_video_rounded : Icons.public_rounded,
+                color: accent,
+                size: 40,
+              ),
+            const SizedBox(height: 10),
+            Text(
+              slide!.title.isNotEmpty
+                  ? slide!.title
+                  : (isYouTube ? 'YouTube Video' : 'Website'),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: accent,
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              resolved.url,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: bodyColor.withValues(alpha: 0.72),
+                fontSize: 11.5,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Text(
+                  isYouTube ? 'YouTube · shown on stage in Go Live' : 'Website · shown on stage in Go Live',
+                  style: TextStyle(
+                    color: bodyColor.withValues(alpha: 0.65),
+                    fontSize: 11,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () async {
+                    final uri = Uri.tryParse(resolved.url);
+                    if (uri != null) {
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    }
+                  },
+                  icon: Icon(Icons.open_in_new_rounded, size: 14, color: accent),
+                  label: Text('Open Link', style: TextStyle(color: accent, fontSize: 11.5)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

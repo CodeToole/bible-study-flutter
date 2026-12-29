@@ -18,6 +18,7 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - run: flutter analyze
       - run: flutter test
       - run: flutter build web --release --no-wasm-dry-run
       - uses: actions/upload-artifact@v4
@@ -30,14 +31,35 @@ jobs:
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter config --enable-windows-desktop
-      - run: flutter pub get
-      - run: flutter build windows --release
+      - name: Install Flutter SDK (stable)
+        shell: pwsh
+        run: |
+          if (!(Test-Path "C:\flutter\bin\flutter.bat")) {
+            git clone --depth 1 -b stable https://github.com/flutter/flutter.git C:\flutter
+          }
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Verify Flutter & enable Windows desktop
+        shell: pwsh
+        run: |
+          flutter --version
+          flutter config --enable-windows-desktop
+      - name: Install dependencies
+        shell: pwsh
+        run: flutter pub get
+      - name: Build Windows ARM64 release
+        shell: pwsh
+        run: flutter build windows --release
+      - name: Package Windows ARM64 release zip
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\arm64\runner\Release"
+          if (!(Test-Path $releaseDir)) {
+            $releaseDir = "build\windows\x64\runner\Release"
+          }
+          Write-Host "Packaging release directory: $releaseDir"
+          Get-ChildItem $releaseDir
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "bible-study-flutter-windows-arm64.zip" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: bible-study-flutter-windows-arm64
-          path: build/windows/arm64/runner/Release
+          path: bible-study-flutter-windows-arm64.zip

@@ -4,6 +4,7 @@ enum TeachSlideKind {
   welcome,
   scripture,
   point,
+  media,
   callToAction,
   blank,
 }
@@ -15,6 +16,7 @@ class TeachSlide {
   final String title;
   final String body;
   final String reference;
+  final String url;
 
   const TeachSlide({
     required this.id,
@@ -22,6 +24,7 @@ class TeachSlide {
     required this.title,
     required this.body,
     this.reference = '',
+    this.url = '',
   });
 
   TeachSlide copyWith({
@@ -30,6 +33,7 @@ class TeachSlide {
     String? title,
     String? body,
     String? reference,
+    String? url,
   }) {
     return TeachSlide(
       id: id ?? this.id,
@@ -37,6 +41,7 @@ class TeachSlide {
       title: title ?? this.title,
       body: body ?? this.body,
       reference: reference ?? this.reference,
+      url: url ?? this.url,
     );
   }
 
@@ -46,6 +51,7 @@ class TeachSlide {
         'title': title,
         'body': body,
         'reference': reference,
+        if (url.isNotEmpty) 'url': url,
       };
 
   factory TeachSlide.fromJson(Map<String, dynamic> json) {
@@ -60,6 +66,7 @@ class TeachSlide {
       title: (json['title'] ?? '') as String,
       body: (json['body'] ?? '') as String,
       reference: (json['reference'] ?? '') as String,
+      url: (json['url'] ?? '') as String,
     );
   }
 

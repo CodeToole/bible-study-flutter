@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Highlight color definition matching the React Bible Study App's 24-color palette.
 class HighlightSwatch {

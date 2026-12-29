@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/bookmark.dart';
 import '../services/bible_service.dart';
 import '../services/storage_service.dart';
